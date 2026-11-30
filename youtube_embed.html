@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="uk">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>YouTube</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1a1a1a;
+        color: #f7f7f5;
+        font-family: "Segoe UI", "Helvetica Neue", sans-serif;
+      }
+
+      body {
+        overflow: hidden;
+      }
+
+      #slot,
+      #player {
+        position: absolute;
+        inset: 0;
+      }
+
+      .embed__fallback {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 1rem;
+        font-size: 0.9rem;
+        line-height: 1.4;
+      }
+
+      .embed__fallback a {
+        color: #f7f7f5;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="slot">
+      <div id="player"></div>
+    </div>
+    <script>
+      (function () {
+        var VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+        var params = new URLSearchParams(window.location.search);
+        var videoId = (params.get("v") || "").trim();
+        var player = null;
+        var lastError = null;
+
+        function watchUrl() {
+          return (
+            "https://www.youtube.com/watch?v=" + encodeURIComponent(videoId)
+          );
+        }
+
+        window.__ytEmbedDebug = function (action) {
+          if (player !== null && action === "play") {
+            player.playVideo();
+          }
+          if (player !== null && action === "pause") {
+            player.pauseVideo();
+          }
+          var state = null;
+          var currentTime = null;
+          var duration = null;
+          if (player !== null) {
+            try {
+              state = player.getPlayerState();
+            } catch (err) {
+              state = null;
+            }
+            try {
+              currentTime = player.getCurrentTime();
+            } catch (err) {
+              currentTime = null;
+            }
+            try {
+              duration = player.getDuration();
+            } catch (err) {
+              duration = null;
+            }
+          }
+          return {
+            videoId: videoId,
+            error: lastError,
+            ready: player !== null,
+            state: state,
+            currentTime: currentTime,
+            duration: duration,
+          };
+        };
+
+        function showFallback(code) {
+          lastError = code;
+          var slot = document.getElementById("slot");
+          if (slot === null) {
+            return;
+          }
+          var note = document.createElement("p");
+          note.className = "embed__fallback";
+          var text =
+            code === null
+              ? "Некоректний ідентифікатор відео."
+              : "YouTube не відтворив ролик (код " + String(code) + "). ";
+          note.appendChild(document.createTextNode(text));
+          if (code !== null && VIDEO_ID_RE.test(videoId)) {
+            var link = document.createElement("a");
+            link.href = watchUrl();
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = "Відкрити на YouTube";
+            note.appendChild(link);
+          }
+          slot.replaceChildren(note);
+        }
+
+        if (!VIDEO_ID_RE.test(videoId)) {
+          showFallback(null);
+          return;
+        }
+
+        // The IFrame API creates the youtube.com iframe itself. The Referer
+        // has to be on that element before src is assigned, or YouTube
+        // answers with error 153.
+        var nativeCreateElement = document.createElement.bind(document);
+        document.createElement = function (tagName) {
+          var element = nativeCreateElement(tagName);
+          if (String(tagName).toLowerCase() === "iframe") {
+            element.referrerPolicy = "strict-origin-when-cross-origin";
+            element.allow =
+              "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
+            element.allowFullscreen = true;
+          }
+          return element;
+        };
+
+        window.onYouTubeIframeAPIReady = function () {
+          player = new YT.Player("player", {
+            width: "100%",
+            height: "100%",
+            videoId: videoId,
+            playerVars: {
+              autoplay: 0,
+              controls: 1,
+              rel: 0,
+              hl: "uk",
+              playsinline: 1,
+            },
+            events: {
+              onReady: function (event) {
+                player = event.target;
+              },
+              onError: function (event) {
+                lastError = event.data;
+                if (
+                  event.data === 101 ||
+                  event.data === 150 ||
+                  event.data === 153
+                ) {
+                  showFallback(event.data);
+                }
+              },
+            },
+          });
+        };
+
+        var tag = document.createElement("script");
+        tag.src = "https://www.youtube.com/iframe_api";
+        tag.async = true;
+        tag.onerror = function () {
+          showFallback("script");
+        };
+        document.head.appendChild(tag);
+      })();
+    </script>
+  </body>
+</html>
