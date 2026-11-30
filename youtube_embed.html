@@ -44,16 +44,152 @@
     </div>
     <script>
       (function () {
+        var CHANNEL = "chord-player";
         var VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
         var params = new URLSearchParams(window.location.search);
         var videoId = (params.get("v") || "").trim();
         var player = null;
         var lastError = null;
+        var parentOrigin = null;
+        var pendingCommand = null;
+        var clock = null;
+        var postedError = null;
+
+        function parentOriginAllowed(origin) {
+          try {
+            var url = new URL(origin);
+          } catch (err) {
+            return false;
+          }
+          if (url.protocol !== "http:") {
+            return false;
+          }
+          return url.hostname === "127.0.0.1" || url.hostname === "localhost";
+        }
+
+        try {
+          if (document.referrer) {
+            var fromReferrer = new URL(document.referrer).origin;
+            if (parentOriginAllowed(fromReferrer)) {
+              parentOrigin = fromReferrer;
+            }
+          }
+        } catch (err) {
+          parentOrigin = null;
+        }
 
         function watchUrl() {
           return (
             "https://www.youtube.com/watch?v=" + encodeURIComponent(videoId)
           );
+        }
+
+        function readNumber(read) {
+          try {
+            var value = read();
+            return typeof value === "number" && isFinite(value) ? value : 0;
+          } catch (err) {
+            return 0;
+          }
+        }
+
+        function readVideo() {
+          try {
+            if (player === null || typeof player.getVideoData !== "function") {
+              return null;
+            }
+            var raw = player.getVideoData();
+            if (!raw || typeof raw.video_id !== "string" || raw.video_id === "") {
+              return null;
+            }
+            return {
+              video_id: raw.video_id,
+              title: typeof raw.title === "string" ? raw.title : "",
+              author: typeof raw.author === "string" ? raw.author : "",
+            };
+          } catch (err) {
+            return null;
+          }
+        }
+
+        function readRates() {
+          var rates = [];
+          try {
+            if (player === null) {
+              return rates;
+            }
+            var raw = player.getAvailablePlaybackRates();
+            if (!raw || !raw.length) {
+              return rates;
+            }
+            for (var i = 0; i < raw.length; i += 1) {
+              if (typeof raw[i] === "number" && isFinite(raw[i]) && raw[i] > 0) {
+                rates.push(raw[i]);
+              }
+            }
+          } catch (err) {
+            return [];
+          }
+          return rates;
+        }
+
+        function postToParent(message) {
+          if (parentOrigin === null || window.parent === window) {
+            return;
+          }
+          window.parent.postMessage(message, parentOrigin);
+        }
+
+        function postSnapshot() {
+          if (player === null) {
+            return;
+          }
+          postToParent({
+            source: CHANNEL,
+            type: "snapshot",
+            state: readNumber(function () {
+              return player.getPlayerState();
+            }),
+            currentTime: readNumber(function () {
+              return player.getCurrentTime();
+            }),
+            duration: readNumber(function () {
+              return player.getDuration();
+            }),
+            playbackRate: (function () {
+              var rate = readNumber(function () {
+                return player.getPlaybackRate();
+              });
+              return rate > 0 ? rate : 1;
+            })(),
+            rates: readRates(),
+            video: readVideo(),
+          });
+        }
+
+        function postError(code) {
+          if (typeof code !== "number" || !isFinite(code) || postedError === code) {
+            return;
+          }
+          postedError = code;
+          postToParent({ source: CHANNEL, type: "error", code: code });
+        }
+
+        function ensureClock() {
+          if (clock !== null) {
+            return;
+          }
+          clock = setInterval(function () {
+            if (player === null) {
+              return;
+            }
+            var state = readNumber(function () {
+              return player.getPlayerState();
+            });
+            if (state === 1) {
+              postSnapshot();
+            }
+          }, 100);
         }
 
         window.__ytEmbedDebug = function (action) {
@@ -63,38 +199,34 @@
           if (player !== null && action === "pause") {
             player.pauseVideo();
           }
-          var state = null;
-          var currentTime = null;
-          var duration = null;
-          if (player !== null) {
-            try {
-              state = player.getPlayerState();
-            } catch (err) {
-              state = null;
-            }
-            try {
-              currentTime = player.getCurrentTime();
-            } catch (err) {
-              currentTime = null;
-            }
-            try {
-              duration = player.getDuration();
-            } catch (err) {
-              duration = null;
-            }
-          }
           return {
             videoId: videoId,
             error: lastError,
             ready: player !== null,
-            state: state,
-            currentTime: currentTime,
-            duration: duration,
+            state:
+              player === null
+                ? null
+                : readNumber(function () {
+                    return player.getPlayerState();
+                  }),
+            currentTime:
+              player === null
+                ? null
+                : readNumber(function () {
+                    return player.getCurrentTime();
+                  }),
+            duration:
+              player === null
+                ? null
+                : readNumber(function () {
+                    return player.getDuration();
+                  }),
           };
         };
 
         function showFallback(code) {
           lastError = code;
+          postError(code);
           var slot = document.getElementById("slot");
           if (slot === null) {
             return;
@@ -117,7 +249,78 @@
           slot.replaceChildren(note);
         }
 
-        if (!VIDEO_ID_RE.test(videoId)) {
+        function applyCommand(data) {
+          if (player === null) {
+            pendingCommand = data;
+            return;
+          }
+          if (data.name === "play") {
+            player.playVideo();
+            return;
+          }
+          if (data.name === "pause") {
+            player.pauseVideo();
+            return;
+          }
+          if (
+            data.name === "seek" &&
+            typeof data.seconds === "number" &&
+            isFinite(data.seconds)
+          ) {
+            player.seekTo(Math.max(0, data.seconds), true);
+            return;
+          }
+          if (
+            (data.name === "loadVideo" || data.name === "cueVideo") &&
+            typeof data.videoId === "string" &&
+            VIDEO_ID_RE.test(data.videoId)
+          ) {
+            videoId = data.videoId;
+            lastError = null;
+            postedError = null;
+            if (data.name === "loadVideo") {
+              player.loadVideoById(data.videoId);
+            } else {
+              player.cueVideoById(data.videoId);
+            }
+            return;
+          }
+          if (
+            data.name === "setPlaybackRate" &&
+            typeof data.rate === "number" &&
+            isFinite(data.rate) &&
+            data.rate > 0
+          ) {
+            player.setPlaybackRate(data.rate);
+          }
+        }
+
+        window.addEventListener("message", function (event) {
+          if (!parentOriginAllowed(event.origin)) {
+            return;
+          }
+          if (event.source !== window.parent) {
+            return;
+          }
+          var data = event.data;
+          if (!data || data.source !== CHANNEL) {
+            return;
+          }
+          parentOrigin = event.origin;
+          if (data.type === "hello") {
+            if (player !== null) {
+              postSnapshot();
+            }
+            postError(lastError);
+            return;
+          }
+          if (data.type !== "command" || typeof data.name !== "string") {
+            return;
+          }
+          applyCommand(data);
+        });
+
+        if (params.get("v") !== null && !VIDEO_ID_RE.test(videoId)) {
           showFallback(null);
           return;
         }
@@ -138,13 +341,13 @@
         };
 
         window.onYouTubeIframeAPIReady = function () {
-          player = new YT.Player("player", {
+          var options = {
             width: "100%",
             height: "100%",
-            videoId: videoId,
             playerVars: {
               autoplay: 0,
               controls: 1,
+              disablekb: 1,
               rel: 0,
               hl: "uk",
               playsinline: 1,
@@ -152,6 +355,20 @@
             events: {
               onReady: function (event) {
                 player = event.target;
+                ensureClock();
+                postSnapshot();
+                if (pendingCommand !== null) {
+                  var queued = pendingCommand;
+                  pendingCommand = null;
+                  applyCommand(queued);
+                }
+              },
+              onStateChange: function (event) {
+                player = event.target;
+                postSnapshot();
+              },
+              onPlaybackRateChange: function () {
+                postSnapshot();
               },
               onError: function (event) {
                 lastError = event.data;
@@ -161,10 +378,16 @@
                   event.data === 153
                 ) {
                   showFallback(event.data);
+                  return;
                 }
+                postError(event.data);
               },
             },
-          });
+          };
+          if (VIDEO_ID_RE.test(videoId)) {
+            options.videoId = videoId;
+          }
+          player = new YT.Player("player", options);
         };
 
         var tag = document.createElement("script");
