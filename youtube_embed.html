@@ -54,6 +54,8 @@
         var pendingCommand = null;
         var clock = null;
         var postedError = null;
+        var postedTime = null;
+        var barTime = null;
 
         function parentOriginAllowed(origin) {
           try {
@@ -140,19 +142,33 @@
           window.parent.postMessage(message, parentOrigin);
         }
 
+        function playhead() {
+          var api = readNumber(function () {
+            return player.getCurrentTime();
+          });
+          var state = readNumber(function () {
+            return player.getPlayerState();
+          });
+          if (state === 1) {
+            barTime = null;
+            return api;
+          }
+          return barTime === null ? api : barTime;
+        }
+
         function postSnapshot() {
           if (player === null) {
             return;
           }
+          var time = playhead();
+          postedTime = time;
           postToParent({
             source: CHANNEL,
             type: "snapshot",
             state: readNumber(function () {
               return player.getPlayerState();
             }),
-            currentTime: readNumber(function () {
-              return player.getCurrentTime();
-            }),
+            currentTime: time,
             duration: readNumber(function () {
               return player.getDuration();
             }),
@@ -179,7 +195,6 @@
           if (clock !== null) {
             return;
           }
-          var postedTime = null;
           clock = setInterval(function () {
             if (player === null) {
               return;
@@ -187,13 +202,8 @@
             var state = readNumber(function () {
               return player.getPlayerState();
             });
-            var time = readNumber(function () {
-              return player.getCurrentTime();
-            });
-            // Playing keeps the parent clock smooth. YouTube's own bar moves
-            // currentTime without a state event, including while paused.
+            var time = playhead();
             if (state === 1 || time !== postedTime) {
-              postedTime = time;
               postSnapshot();
             }
           }, 100);
@@ -311,7 +321,45 @@
           }
         }
 
+        function noteBarTime(seconds) {
+          if (player === null || typeof seconds !== "number" || !isFinite(seconds)) {
+            return;
+          }
+          var state = readNumber(function () {
+            return player.getPlayerState();
+          });
+          if (state === 1) {
+            return;
+          }
+          barTime = Math.max(0, seconds);
+          if (barTime !== postedTime) {
+            postSnapshot();
+          }
+        }
+
         window.addEventListener("message", function (event) {
+          if (
+            event.origin === "https://www.youtube.com" ||
+            event.origin === "https://www.youtube-nocookie.com"
+          ) {
+            var payload = event.data;
+            if (typeof payload === "string") {
+              try {
+                payload = JSON.parse(payload);
+              } catch (err) {
+                payload = null;
+              }
+            }
+            if (
+              payload &&
+              payload.event === "infoDelivery" &&
+              payload.info &&
+              typeof payload.info.currentTime === "number"
+            ) {
+              noteBarTime(payload.info.currentTime);
+            }
+            return;
+          }
           if (!parentOriginAllowed(event.origin)) {
             return;
           }
