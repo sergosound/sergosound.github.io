@@ -58,6 +58,7 @@
         var barTime = null;
         var endHold = false;
         var timeBeforeEnd = null;
+        var commandTime = null;
 
         function parentOriginAllowed(origin) {
           try {
@@ -159,10 +160,21 @@
           });
           var duration = mediaDuration();
           if (state === 1) {
+            commandTime = null;
             endHold = false;
             timeBeforeEnd = null;
             barTime = null;
             return api;
+          }
+          if (commandTime !== null) {
+            if (state !== 0 && Math.abs(api - commandTime) <= 0.75) {
+              commandTime = null;
+              endHold = false;
+              timeBeforeEnd = null;
+              barTime = api;
+              return api;
+            }
+            return commandTime;
           }
           if (endHold && duration > 0) {
             return duration;
@@ -315,7 +327,12 @@
             if (duration > 0.25 && target > duration - 0.1) {
               target = duration - 0.1;
             }
+            endHold = false;
+            timeBeforeEnd = null;
+            commandTime = target;
+            barTime = target;
             player.seekTo(target, true);
+            postSnapshot();
             return;
           }
           if (
@@ -346,6 +363,22 @@
         function noteBarTime(seconds, reportedState) {
           if (player === null) {
             return;
+          }
+          if (commandTime !== null) {
+            var glitch =
+              reportedState === 0 ||
+              (typeof seconds === "number" &&
+                seconds < 0.5 &&
+                commandTime >= 0.5);
+            if (glitch || typeof seconds !== "number" || !isFinite(seconds)) {
+              return;
+            }
+            if (Math.abs(seconds - commandTime) <= 0.75) {
+              return;
+            }
+            commandTime = null;
+            endHold = false;
+            timeBeforeEnd = null;
           }
           var duration = mediaDuration();
           var ended = reportedState === 0;
