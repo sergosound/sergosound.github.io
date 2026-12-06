@@ -179,6 +179,7 @@
           if (clock !== null) {
             return;
           }
+          var postedTime = null;
           clock = setInterval(function () {
             if (player === null) {
               return;
@@ -186,7 +187,13 @@
             var state = readNumber(function () {
               return player.getPlayerState();
             });
-            if (state === 1) {
+            var time = readNumber(function () {
+              return player.getCurrentTime();
+            });
+            // Playing keeps the parent clock smooth. YouTube's own bar moves
+            // currentTime without a state event, including while paused.
+            if (state === 1 || time !== postedTime) {
+              postedTime = time;
               postSnapshot();
             }
           }, 100);
@@ -267,7 +274,16 @@
             typeof data.seconds === "number" &&
             isFinite(data.seconds)
           ) {
-            player.seekTo(Math.max(0, data.seconds), true);
+            var duration = readNumber(function () {
+              return player.getDuration();
+            });
+            var target = Math.max(0, data.seconds);
+            // The exact end blanks a video that has not started and does not
+            // move YouTube's own bar. A hair earlier still reads as the end.
+            if (duration > 0.25 && target > duration - 0.1) {
+              target = duration - 0.1;
+            }
+            player.seekTo(target, true);
             return;
           }
           if (
