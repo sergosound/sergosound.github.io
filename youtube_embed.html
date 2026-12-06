@@ -56,6 +56,8 @@
         var postedError = null;
         var postedTime = null;
         var barTime = null;
+        var endHold = false;
+        var timeBeforeEnd = null;
 
         function parentOriginAllowed(origin) {
           try {
@@ -142,6 +144,12 @@
           window.parent.postMessage(message, parentOrigin);
         }
 
+        function mediaDuration() {
+          return readNumber(function () {
+            return player.getDuration();
+          });
+        }
+
         function playhead() {
           var api = readNumber(function () {
             return player.getCurrentTime();
@@ -149,9 +157,23 @@
           var state = readNumber(function () {
             return player.getPlayerState();
           });
+          var duration = mediaDuration();
           if (state === 1) {
+            endHold = false;
+            timeBeforeEnd = null;
             barTime = null;
             return api;
+          }
+          if (endHold && duration > 0) {
+            return duration;
+          }
+          if (state === 0 && duration > 0) {
+            if (!endHold) {
+              timeBeforeEnd = barTime;
+            }
+            endHold = true;
+            barTime = duration;
+            return duration;
           }
           return barTime === null ? api : barTime;
         }
@@ -321,14 +343,41 @@
           }
         }
 
-        function noteBarTime(seconds) {
-          if (player === null || typeof seconds !== "number" || !isFinite(seconds)) {
+        function noteBarTime(seconds, reportedState) {
+          if (player === null) {
             return;
+          }
+          var duration = mediaDuration();
+          var ended = reportedState === 0;
+          var atEnd = duration > 0.25 && (ended || seconds >= duration - 0.35);
+          if (atEnd && duration > 0) {
+            if (!endHold) {
+              timeBeforeEnd = barTime;
+            }
+            endHold = true;
+            barTime = duration;
+            if (barTime !== postedTime) {
+              postSnapshot();
+            }
+            return;
+          }
+          if (endHold) {
+            if (seconds < 0.5) {
+              return;
+            }
+            if (
+              timeBeforeEnd !== null &&
+              Math.abs(seconds - timeBeforeEnd) <= 0.35
+            ) {
+              return;
+            }
+            endHold = false;
+            timeBeforeEnd = null;
           }
           var state = readNumber(function () {
             return player.getPlayerState();
           });
-          if (state === 1) {
+          if (state === 1 || typeof seconds !== "number" || !isFinite(seconds)) {
             return;
           }
           barTime = Math.max(0, seconds);
@@ -350,13 +399,18 @@
                 payload = null;
               }
             }
-            if (
-              payload &&
-              payload.event === "infoDelivery" &&
-              payload.info &&
-              typeof payload.info.currentTime === "number"
-            ) {
-              noteBarTime(payload.info.currentTime);
+            if (payload && payload.event === "infoDelivery" && payload.info) {
+              var reportedTime =
+                typeof payload.info.currentTime === "number"
+                  ? payload.info.currentTime
+                  : null;
+              var reportedState =
+                typeof payload.info.playerState === "number"
+                  ? payload.info.playerState
+                  : null;
+              if (reportedTime !== null || reportedState === 0) {
+                noteBarTime(reportedTime === null ? 0 : reportedTime, reportedState);
+              }
             }
             return;
           }
